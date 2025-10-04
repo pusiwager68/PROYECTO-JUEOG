@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="UTF-8" />
+    <title>SmackDown Arena</title>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.js"></script>
+    <style>
+      body { margin: 0; background: #0b0d12; font-family: system-ui, sans-serif; }
+
+      /* Pantalla de selección */
+      #ui {
+        position: absolute; inset: 0; display: grid; place-items: center;
+        background: rgba(0,0,0,.85); z-index: 10; color: #fff;
+      }
+      #characterSelect { text-align: center; }
+      #characterSelect h1 {
+        font-size: 64px; color: #ff3131; margin-bottom: 20px;
+        text-shadow: 4px 4px 10px black; font-weight: bold;
+      }
+      #titleLogo {
+    width: 400px; max-width: 80%;
+    margin-bottom: 20px;
+    filter: drop-shadow(4px 4px 10px black);
+  }
+      #charPreview img {
+        width: 150px; height: auto; image-rendering: pixelated;
+      }
+      #charName {
+        margin-top: 12px; font-size: 28px; color: #fff;
+      }
+      .hint { margin-top: 16px; font-size: 14px; opacity: 0.7; }
+
+      /* HUD y barras de vida */
+      #hud {
+        position: absolute; top: 10px; left: 10px; z-index: 5; color: #e6edf3;
+        background: rgba(0,0,0,.35); padding: 6px 10px; border-radius: 8px; font-size: 12px;
+      }
+      .hpbar {
+        position: absolute; width: 40px; height: 6px; background: #3a3f4b; border-radius: 3px;
+        transform: translate(-20px, -34px);
+      }
+      .hpfill { height: 100%; background: #30d158; border-radius: 3px 0 0 3px; width: 100%; }
+      
+      /* Barra de revivir */
+      .hpbar.revive {
+        background: #1a1a1a; border: 1px solid #666;
+        transform: translate(-20px, -44px);
+      }
+      .hpfill.revive {
+        background: linear-gradient(90deg, #00ff88, #00cc66);
+        animation: revive-pulse 0.5s ease-in-out infinite alternate;
+      }
+      
+      @keyframes revive-pulse {
+        from { box-shadow: 0 0 5px #00ff88; }
+        to { box-shadow: 0 0 15px #00ff88, 0 0 25px #00ff88; }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- Pantalla de selección -->
+    <div id="ui">
+  <div id="characterSelect">
+    <!-- Título ahora es imagen -->
+    <img id="titleLogo" src="assets/smackdown.png" alt="Smackdown" />
+    <div id="charPreview">
+      <img id="charImage" src="assets/Mario_idle.png" alt="personaje" />
+      <h2 id="charName">Mario</h2>
+    </div>
+    <p class="hint">Usa A/D para cambiar · Enter para entrar</p>
+  </div>
+</div>
+
+    <!-- HUD en partida -->
+    <div id="hud">Vidas: 2 · WASD/Flechas para moverte · Barra para atacar</div>
+
+    <script>
+      // ===== Configuración de sprites =====
+      const FRAME_W = 45, FRAME_H = 80;
+      const MARIO_FRAMES = { idle: 4, run: 4, attack: 4 };
+
+      // ===== Estado global =====
+      let socket, playerId, myLives = 2;
+      const players = {}, hpBars = {};
+      let myReviveUsed = false; // Si ya usé mi revivir único
+      let arena = { width: 800, height: 600, padding: 20 };
+      const hud = document.getElementById("hud");
+      function renderHUD() {
+        const reviveText = myLives === 1 && !myReviveUsed ? " · Mantén Q para revivir (una vez)" : "";
+        hud.textContent = `Vidas: ${myLives} · WASD/Flechas para moverte · Barra para atacar${reviveText}`;
+      }
+
+      // ===== Selección de personajes =====
+      const characters = [
+        { key: "mario", name: "Mario", img: "assets/Mario_idle.png" },
+        { key: "andrea", name: "Andrea", img: "assets/andrea_idle.png" },
+        { key: "Enma", name: "Emma", img: "assets/Enma_idle.png" },
+        { key: "Elian", name: "Elian", img: "assets/Elian_idle.png" },
+        { key: "Oscar", name: "Ismael", img: "assets/Oscar_idle.png" }
+      ];
+      let currentIndex = 0;
+      const ui = document.getElementById("ui");
+      const charImg = document.getElementById("charImage");
+      const charName = document.getElementById("charName");
+
+      function updateCharacter() {
+        charImg.src = characters[currentIndex].img;
+        charName.textContent = characters[currentIndex].name;
+      }
+
+          document.addEventListener("keydown", (e) => {
+      if (ui.style.display !== "none") {
+        if (e.code === "KeyA") {
+          currentIndex = (currentIndex - 1 + characters.length) % characters.length;
+          updateCharacter();
+          game.scene.keys["GameScene"].sound.play("change"); // 🔊 sonido cambio
+        }
+        if (e.code === "KeyD") {
+          currentIndex = (currentIndex + 1) % characters.length;
+          updateCharacter();
+          game.scene.keys["GameScene"].sound.play("change"); // 🔊 sonido cambio
+        }
+        if (e.code === "Enter") {
+          const chosen = characters[currentIndex].key;
+          game.scene.keys["GameScene"].sound.play("in"); // 🔊 sonido entrar
+          ui.style.display = "none";
+          game.scene.keys["GameScene"].connectAndStart(chosen);
+        }
+      }
+    });
+
+      // ===== Escena principal =====
+      class GameScene extends Phaser.Scene {
+        constructor() { super("GameScene"); }
+        preload() {
+          this.load.image("fondo", "assets/background.png");
+          this.load.audio("bgm", "assets/background.mp3");
+          this.load.audio("attack", "assets/attack.wav");
+          this.load.audio("death", "assets/death.wav");
+          this.load.audio("change", "assets/change.wav");
+          this.load.audio("in", "assets/in.wav");
+
+
+          this.load.spritesheet("mario_idle",   "assets/Mario_idle.png",   { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("mario_run",    "assets/Mario_run.png",    { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("mario_attack", "assets/Mario_attack.png", { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("andrea_idle",   "assets/andrea_idle.png",   { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("andrea_run",    "assets/andrea_run.png",    { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("andrea_attack", "assets/andrea_attack.png", { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("Enma_idle",   "assets/Enma_idle.png",   { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("Enma_run",    "assets/Enma_run.png",    { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("Enma_attack", "assets/Enma_attack.png", { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("Oscar_idle",   "assets/Oscar_idle.png",   { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("Oscar_run",    "assets/Oscar_run.png",    { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("Oscar_attack", "assets/Oscar_attack.png", { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("Elian_idle",   "assets/Elian_idle.png",   { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("Elian_run",    "assets/Elian_run.png",    { frameWidth: FRAME_W, frameHeight: FRAME_H });
+          this.load.spritesheet("Elian_attack", "assets/Elian_attack.png", { frameWidth: FRAME_W, frameHeight: FRAME_H });
+        }
+        create() {
+          const bg = this.add.image(0, 0, "fondo").setOrigin(0);
+          bg.setDisplaySize(this.sys.game.config.width, this.sys.game.config.height);
+          this.cameras.main.setBackgroundColor("#0b0d12");
+
+          const bgm = this.sound.add("bgm", { loop: true, volume: 0.35 });
+          bgm.play();
+          this.sfxAttack = this.sound.add("attack", { volume: 0.7 });
+          this.sfxDeath = this.sound.add("death", { volume: 0.9 });
+
+          this.graphics = this.add.graphics();
+          this.graphics.lineStyle(3, 0x3a3f4b, 1);
+          const pad = 20;
+          this.graphics.strokeRect(pad, pad, this.game.config.width - pad*2, this.game.config.height - pad*2);
+
+          this.cursors = this.input.keyboard.createCursorKeys();
+          this.W = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.W);
+          this.A = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.A);
+          this.S = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.S);
+          this.D = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.D);
+          this.Q = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.Q);
+          this.space = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+
+          this.buildSideAnims("mario", MARIO_FRAMES);
+          this.buildSideAnims("andrea", MARIO_FRAMES);
+          this.buildSideAnims("Enma", MARIO_FRAMES);
+          this.buildSideAnims("Elian", MARIO_FRAMES);
+          this.buildSideAnims("Oscar", MARIO_FRAMES);
+        }
+
+        buildSideAnims(baseKey, framesCfg) {
+          if (!this.anims.exists(`${baseKey}_idle_side`)) {
+            this.anims.create({
+              key: `${baseKey}_idle_side`,
+              frames: this.anims.generateFrameNumbers(`${baseKey}_idle`, { start: 0, end: framesCfg.idle - 1 }),
+              frameRate: 7, repeat: -1
+            });
+          }
+          if (!this.anims.exists(`${baseKey}_run_side`)) {
+            this.anims.create({
+              key: `${baseKey}_run_side`,
+              frames: this.anims.generateFrameNumbers(`${baseKey}_run`, { start: 0, end: framesCfg.run - 1 }),
+              frameRate: 12, repeat: -1
+            });
+          }
+          if (!this.anims.exists(`${baseKey}_attack_side`)) {
+            this.anims.create({
+              key: `${baseKey}_attack_side`,
+              frames: this.anims.generateFrameNumbers(`${baseKey}_attack`, { start: 0, end: framesCfg.attack - 1 }),
+              frameRate: 12, repeat: 0
+            });
+          }
+        }
+
+        connectAndStart(chosenCharacter) {
+          socket = new WebSocket("ws://172.24.5.74:8080");
+          socket.onopen = () => {
+            socket.send(JSON.stringify({ type: "select", character: chosenCharacter }));
+          };
+          socket.onmessage = (msg) => {
+            const data = JSON.parse(msg.data);
+            if (data.type === "init") {
+              playerId = data.id;
+              myLives = data.lives || 2;
+              myReviveUsed = data.reviveUsed || false;
+              renderHUD();
+              if (data.arena) arena = data.arena;
+              Object.keys(data.players).forEach((id) => {
+                const p = data.players[id];
+                if (!p.character) return;
+                this.spawnOrUpdate(id, p.x, p.y, p.character, p.hp ?? 100);
+              });
+            } else if (data.type === "spawn") {
+              const s = data.state;
+              this.spawnOrUpdate(data.id, s.x, s.y, s.character, s.hp ?? 100);
+              renderHUD();
+            } else if (data.type === "update") {
+              const unit = players[data.id];
+              if (!unit) return;
+              unit.x = data.position.x; unit.y = data.position.y;
+              this.updateHpBarPos(data.id); renderHUD();
+            } else if (data.type === "damage") {
+              const unit = players[data.id];
+              if (!unit) return;
+              this.setHp(data.id, data.hp); renderHUD();
+              unit.setTintFill(0xff6666);
+              this.time.delayedCall(120, () => unit.clearTint());
+            } else if (data.type === "dead") {
+              const unit = players[data.id];
+              if (!unit) return;
+              unit.x = data.respawn.x; unit.y = data.respawn.y;
+              this.setHp(data.id, data.respawn.hp);
+              if (data.id === playerId) {
+                myLives = data.respawn.lives || myLives;
+              }
+              this.updateHpBarPos(data.id); this.sfxDeath.play();
+            } else if (data.type === "revive") {
+              const unit = players[data.id];
+              if (!unit) return;
+              this.setHp(data.id, data.hp);
+              if (data.id === playerId) {
+                myReviveUsed = true;
+              }
+              this.updateHpBarPos(data.id);
+            } else if (data.type === "remove") {
+              this.removePlayer(data.id);
+            }
+          };
+          socket.onclose = () => console.log("Conexión cerrada");
+        }
+
+        spawnOrUpdate(id, x, y, character, hp = 100) {
+          const baseKey = character;
+          if (!players[id]) {
+            const sprite = this.add.sprite(x, y, `${baseKey}_idle`, 0);
+            sprite.setOrigin(0.5, 0.5);
+            sprite.state = { charKey: baseKey, lastMoveH: 'right', attacking: false, reviving: false, reviveProgress: 0 };
+            sprite.play(`${baseKey}_idle_side`);
+            players[id] = sprite;
+
+            const wrap = document.createElement("div");
+            wrap.className = "hpbar";
+            const fill = document.createElement("div");
+            fill.className = "hpfill";
+            wrap.appendChild(fill);
+            
+            // Barra de revivir (inicialmente oculta)
+            const reviveWrap = document.createElement("div");
+            reviveWrap.className = "hpbar";
+            reviveWrap.style.background = "#1a1a1a";
+            reviveWrap.style.border = "1px solid #666";
+            reviveWrap.style.transform = "translate(-20px, -44px)";
+            reviveWrap.style.display = "none";
+            const reviveFill = document.createElement("div");
+            reviveFill.className = "hpfill";
+            reviveFill.style.background = "#00ff88";
+            reviveFill.style.width = "0%";
+            reviveWrap.appendChild(reviveFill);
+            
+            document.body.appendChild(wrap);
+            document.body.appendChild(reviveWrap);
+            hpBars[id] = { wrap, fill, max: 100, reviveWrap, reviveFill };
+            this.setHp(id, hp); this.updateHpBarPos(id);
+          } else {
+            const s = players[id];
+            if (s.state.charKey !== baseKey) {
+              s.state.charKey = baseKey; s.play(`${baseKey}_idle_side`, true);
+            }
+            s.x = x; s.y = y; this.setHp(id, hp); this.updateHpBarPos(id);
+          }
+        }
+        setHp(id, hp) {
+          const bar = hpBars[id]; if (!bar) return;
+          const pct = Math.max(0, Math.min(1, hp / (bar.max || 100)));
+          bar.fill.style.width = (pct * 40) + "px";
+          bar.fill.style.background = pct > 0.5 ? "#30d158" : pct > 0.25 ? "#ffd60a" : "#ff453a";
+        }
+        updateHpBarPos(id) {
+          const unit = players[id]; const bar = hpBars[id];
+          if (!unit || !bar) return;
+          const cam = this.cameras.main;
+          const screenX = unit.x - cam.worldView.x;
+          const screenY = unit.y - cam.worldView.y;
+          bar.wrap.style.left = (screenX - 20) + "px";
+          bar.wrap.style.top  = (screenY - 34) + "px";
+          if (bar.reviveWrap) {
+            bar.reviveWrap.style.left = (screenX - 20) + "px";
+            bar.reviveWrap.style.top  = (screenY - 44) + "px";
+          }
+        }
+        removePlayer(id) {
+          if (players[id]) { players[id].destroy(); delete players[id]; }
+          if (hpBars[id]) {
+            hpBars[id].wrap.remove();
+            if (hpBars[id].reviveWrap) hpBars[id].reviveWrap.remove();
+            delete hpBars[id];
+          }
+        }
+
+        update() {
+          if (!playerId || !players[playerId]) return;
+          const me = players[playerId], speed = 2.2;
+          let dx = 0, dy = 0;
+
+          // Lógica de revivir
+          const canRevive = myLives === 1 && !myReviveUsed && me.anims.currentAnim && me.anims.currentAnim.key.includes('idle');
+          const isReviving = this.Q.isDown && canRevive;
+          
+          if (isReviving && !me.state.reviving) {
+            me.state.reviving = true;
+            me.state.reviveProgress = 0;
+            hpBars[playerId].reviveWrap.style.display = 'block';
+            socket && socket.readyState === WebSocket.OPEN &&
+              socket.send(JSON.stringify({ type: "revive_start" }));
+          } else if (!isReviving && me.state.reviving) {
+            me.state.reviving = false;
+            me.state.reviveProgress = 0;
+            hpBars[playerId].reviveWrap.style.display = 'none';
+            hpBars[playerId].reviveFill.style.width = '0%';
+            socket && socket.readyState === WebSocket.OPEN &&
+              socket.send(JSON.stringify({ type: "revive_cancel" }));
+          }
+
+          // Progreso de revivir
+          if (me.state.reviving) {
+            me.state.reviveProgress += 1/120; // 2 segundos a 60fps
+            const progress = Math.min(1, me.state.reviveProgress);
+            hpBars[playerId].reviveFill.style.width = (progress * 100) + '%';
+            
+            if (progress >= 1) {
+              socket && socket.readyState === WebSocket.OPEN &&
+                socket.send(JSON.stringify({ type: "revive_complete" }));
+              me.state.reviving = false;
+              me.state.reviveProgress = 0;
+              hpBars[playerId].reviveWrap.style.display = 'none';
+            }
+          }
+
+          if (!me.state.attacking && !me.state.reviving) {
+            if (this.cursors.left.isDown || this.A.isDown)  { dx -= speed; me.state.lastMoveH = 'left'; }
+            if (this.cursors.right.isDown || this.D.isDown) { dx += speed; me.state.lastMoveH = 'right'; }
+            if (this.cursors.up.isDown || this.W.isDown)    { dy -= speed; }
+            if (this.cursors.down.isDown || this.S.isDown)  { dy += speed; }
+          }
+          const moving = dx !== 0 || dy !== 0;
+          if (moving) {
+            const pad = arena.padding ?? 20;
+            const maxW = this.game.config.width - pad;
+            const maxH = this.game.config.height - pad;
+
+            me.x = Phaser.Math.Clamp(me.x + dx, pad, maxW);
+            me.y = Phaser.Math.Clamp(me.y + dy, pad, maxH);
+            this.updateHpBarPos(playerId);
+            socket && socket.readyState === WebSocket.OPEN &&
+              socket.send(JSON.stringify({ type: "move", position: { x: me.x, y: me.y } }));
+          }
+          const k = me.state.charKey;
+          if (!me.state.attacking && !me.state.reviving) {
+            if (moving) me.play(`${k}_run_side`, true);
+            else me.play(`${k}_idle_side`, true);
+            me.setFlipX(me.state.lastMoveH === 'left');
+          } else if (me.state.reviving) {
+            me.play(`${k}_idle_side`, true);
+            me.setTint(0x00ff88); // Tinte verde durante revivir
+          } else if (!me.state.reviving && me.tintTopLeft !== 0xffffff) {
+            me.clearTint();
+          }
+          if (Phaser.Input.Keyboard.JustDown(this.space) && !me.state.attacking && !me.state.reviving) {
+            this.doAttack(me);
+          }
+        }
+
+        doAttack(me) {
+          const k = me.state.charKey;
+          me.state.attacking = true;
+          me.setFlipX(me.state.lastMoveH === 'left');
+          this.sfxAttack && this.sfxAttack.play();
+          me.setTint(0x99ccff);
+          me.play(`${k}_attack_side`, true);
+          me.once(Phaser.Animations.Events.ANIMATION_COMPLETE, () => {
+            me.clearTint(); me.state.attacking = false;
+            if (this.cursors.left.isDown || this.A.isDown ||
+                this.cursors.right.isDown || this.D.isDown ||
+                this.cursors.up.isDown || this.W.isDown ||
+                this.cursors.down.isDown || this.S.isDown) {
+              me.play(`${k}_run_side`, true);
+            } else {
+              me.play(`${k}_idle_side`, true);
+            }
+          });
+          socket && socket.readyState === WebSocket.OPEN &&
+            socket.send(JSON.stringify({ type: "attack" }));
+        }
+      }
+
+      // ===== Configuración del juego =====
+      const config = {
+        type: Phaser.AUTO,
+        width: window.innerWidth, height: window.innerHeight,
+        scene: GameScene,
+        scale: { mode: Phaser.Scale.RESIZE, autoCenter: Phaser.Scale.CENTER_BOTH }
+      };
+      const game = new Phaser.Game(config);
+    </script>
+  </body>
+</html>
